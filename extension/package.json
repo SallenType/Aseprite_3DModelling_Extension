@@ -1,0 +1,16 @@
+{
+  "name": "model3d",
+  "displayName": "Model 3D",
+  "description": "Kerangka pemodelan 3D sederhana untuk Aseprite.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Cell Vizz"
+  },
+  "contributes": {
+    "scripts": [
+      {
+        "path": "./main.lua"
+      }
+    ]
+  }
+}
