@@ -30,7 +30,18 @@ check("snap move Ctrl membulatkan ke seperempat unit", object.position[1] == 0.2
 tools.endDrag(state)
 
 tools.setMode(state, "rotate")
-local rotateGizmo = { mode = "rotate", axes = { { name = "z", x1 = 0, y1 = 0, x2 = 100, y2 = 0 } } }
+local Camera = dofile(projectRoot .. "/extension/src/camera.lua")(math3d)
+local builtGizmo = tools.buildGizmo(state, object, Camera.new(), 640, 480)
+local hasRotateRings = builtGizmo ~= nil and #builtGizmo.axes == 3
+for i = 1, #(builtGizmo and builtGizmo.axes or {}) do
+  local axis = builtGizmo.axes[i]
+  if axis and (not axis.points or #axis.points ~= 33) then hasRotateRings = false end
+end
+check("gizmo rotate membangun titik cincin untuk hit-test", hasRotateRings, true, hasRotateRings)
+local rotateGizmo = {
+  mode = "rotate",
+  axes = { { name = "z", x1 = 0, y1 = 0, x2 = 100, y2 = 0, points = { { 0, 0 }, { 100, 0 } } } }
+}
 tools.beginDrag(state, object, rotateGizmo, 0, 0)
 tools.drag(state, scene, object, 10, 0, true)
 check("snap rotate Ctrl membulatkan ke 15 derajat", object.rotation[3] == 15, 15, object.rotation[3])

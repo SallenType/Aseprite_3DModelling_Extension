@@ -32,7 +32,8 @@ ui:layout(1000, 650)
 check("UI menambah objek melalui controller", #scene.objects == 1 and scene:getSelected() ~= nil,
   "1 objek terseleksi", #scene.objects .. " objek")
 
-local itemControl = ui:hitTest(30, 84)
+-- Baris pertama mulai pada y=86; klik titik tengah baris, bukan ruang panel di atasnya.
+local itemControl = ui:hitTest(30, 95)
 check("hit-test menemukan baris objek", itemControl and itemControl.id == "object:1", "object:1", itemControl and itemControl.id)
 ui:handleClick(itemControl)
 check("klik baris objek memilih id itu", scene:getSelected() == scene.objects[1], 1, scene.selectedId)
