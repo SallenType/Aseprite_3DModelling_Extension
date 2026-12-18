@@ -38,6 +38,18 @@ check("image output dibuat sesuai ukuran viewport",
   state.image.width == 640 and state.image.height == 480, "640x480",
   tostring(state.image.width) .. "x" .. tostring(state.image.height))
 
+local cameraVertices = {}
+local viewMatrix = camera:getViewMatrix()
+for i = 1, #mesh.vertices do cameraVertices[i] = math3d.transformPoint(viewMatrix, mesh.vertices[i]) end
+local outlineEdges = renderer.silhouetteEdges(mesh, cameraVertices)
+check("outline kubus memilih enam edge siluet", #outlineEdges == 6, 6, #outlineEdges)
+
+local interactiveState = renderer.new()
+renderer.update(interactiveState, mesh, camera, 1170, 620, "Auto", "solid", theme, true, false)
+check("Auto menurunkan resolusi interaktif ke 150 ribu piksel", interactiveState.renderWidth * interactiveState.renderHeight <= 150000,
+  "<=150000", interactiveState.renderWidth * interactiveState.renderHeight)
+check("Auto aktif pada viewport 1170x620", interactiveState.effectiveScale >= 3, ">=3", interactiveState.effectiveScale)
+
 local sceneModule = dofile(projectRoot .. "/extension/src/objects.lua")(math3d)
 local scene = sceneModule.new(theme.model)
 scene:addObject(primitives.cube(2), "First")

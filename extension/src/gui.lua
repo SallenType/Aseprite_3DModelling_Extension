@@ -1,168 +1,328 @@
--- Komponen UI murni: layout dan hit-test terpisah dari gambar Aseprite.
+-- Komponen kanvas: state, layout, dan hit-test murni dipisahkan dari gambar.
 local GUI = {}
 GUI.__index = GUI
 
 GUI.theme = {
-  background = { 30, 30, 40 }, panel = { 38, 40, 52 }, border = { 86, 91, 108 },
-  text = { 225, 230, 240 }, muted = { 155, 162, 180 }, button = { 57, 61, 76 },
-  active = { 80, 100, 139 }, selected = { 101, 73, 44 },
-  x = { 255, 90, 90 }, y = { 105, 225, 125 }, z = { 95, 155, 255 },
-  grid = { 80, 84, 98 }, gridMajor = { 125, 130, 148 },
-  model = { 150, 175, 205 }, selectedModel = { 255, 153, 58 }, wire = { 255, 205, 100 }
+  background = { 43, 42, 54 }, toolbar = { 48, 47, 60, 224 }, panel = { 48, 47, 60, 214 },
+  panelHeader = { 171, 169, 184 }, button = { 61, 60, 74, 235 }, hover = { 83, 81, 99, 250 },
+  pressed = { 96, 92, 111, 255 }, active = { 79, 88, 112, 245 }, disabled = { 66, 65, 75, 190 },
+  border = { 104, 102, 117, 220 }, text = { 224, 222, 230, 255 }, muted = { 164, 162, 174, 255 },
+  selected = { 116, 76, 48 }, status = { 38, 37, 48, 210 }, popup = { 51, 50, 64, 248 },
+  model = { 150, 175, 205 }, selectedModel = { 255, 153, 58 }, selectionOutline = { 255, 151, 58 },
+  grid = { 79, 80, 91 }, gridMajor = { 112, 112, 124 },
+  x = { 232, 96, 91 }, y = { 117, 196, 120 }, z = { 108, 148, 221 }, wire = { 206, 198, 176 }
 }
--- Satu tabel pusat untuk pintasan kanvas.
+
 GUI.keymap = {
-  Delete = "delete", Escape = "clear_selection",
-  KeyG = "move", KeyR = "rotate", KeyS = "scale"
+  Home = "reset_camera", KeyH = "toggle_toolbar", Tab = "toggle_panel", F3 = "toggle_debug",
+  KeyG = "toggle_grid", Delete = "delete_selection", Escape = "clear_selection",
+  KeyM = "tool:move", KeyR = "tool:rotate", KeyS = "tool:scale"
 }
 
 local function contains(rect, x, y)
-  return x >= rect.x and x <= rect.x + rect.width and y >= rect.y and y <= rect.y + rect.height
+  if type(rect) ~= "table" then return false end
+  x, y = tonumber(x), tonumber(y)
+  local left, top = tonumber(rect.x), tonumber(rect.y)
+  local width, height = tonumber(rect.width) or tonumber(rect.w), tonumber(rect.height) or tonumber(rect.h)
+  if not x or not y or not left or not top or not width or not height then return false end
+  return x >= left and y >= top and x <= left + width and y <= top + height
+end
+
+function GUI.component(kind, id, properties)
+  local component = properties or {}
+  component.kind, component.id = kind, id
+  component.w = tonumber(component.w) or tonumber(component.width) or 80
+  component.h = tonumber(component.h) or tonumber(component.height) or 24
+  component.x, component.y = tonumber(component.x) or 0, tonumber(component.y) or 0
+  return component
+end
+
+-- Menata item secara berurutan, membungkus item yang tidak muat ke baris berikutnya.
+function GUI.layoutRow(items, x, y, width, options)
+  options = options or {}
+  x, y = tonumber(x) or 0, tonumber(y) or 0
+  width = math.max(0, tonumber(width) or 0)
+  if type(items) ~= "table" then return {}, y end
+  if width == 0 then return {}, y end
+  local gap = options.gap or 4
+  local rowGap = options.rowGap or gap
+  local align = options.align or "left"
+  local wrap = options.wrap ~= false
+  local rows, row, rowWidth, rowHeight = {}, {}, 0, options.rowHeight or 24
+  local function placeRow()
+    if #row == 0 then return end
+    local startX = align == "right" and (x + width - rowWidth) or x
+    local cursor = startX
+    for i = 1, #row do
+      local item = row[i]
+      item.x, item.y = cursor, y
+      cursor = cursor + item.w + gap
+    end
+    rows[#rows + 1] = row
+    y = y + rowHeight + rowGap
+    row, rowWidth, rowHeight = {}, 0, options.rowHeight or 24
+  end
+  for i = 1, #items do
+    local item = items[i]
+    item.w = math.min(tonumber(item.w) or tonumber(item.width) or 80, width)
+    item.h = tonumber(item.h) or tonumber(item.height) or options.rowHeight or 24
+    local required = item.w + (#row > 0 and gap or 0)
+    if wrap and #row > 0 and rowWidth + required > width then placeRow() end
+    if #row > 0 then rowWidth = rowWidth + gap end
+    row[#row + 1] = item
+    rowWidth = rowWidth + item.w
+    rowHeight = math.max(rowHeight, item.h)
+  end
+  placeRow()
+  return rows, y - (options.rowGap or gap)
 end
 
 function GUI.new()
-  return setmetatable({ controls = {}, scroll = 0, primitiveIndex = 1, width = 258, height = 0 }, GUI)
+  return setmetatable({ components = {}, width = 0, height = 0, hoverId = nil,
+    pressedId = nil, popupId = nil, popupRects = {} }, GUI)
 end
 
-local function addControl(state, id, kind, x, y, width, height, text, value)
-  local control = { id = id, kind = kind, x = x, y = y, width = width, height = height, text = text, value = value }
-  state.controls[#state.controls + 1] = control
-  return control
+function GUI:beginFrame(width, height)
+  self.width, self.height = math.max(0, tonumber(width) or 0), math.max(0, tonumber(height) or 0)
+  self.previous = {}
+  for i = 1, #self.components do
+    local item = self.components[i]
+    if item.editing then self.previous[item.id] = { editing = true, editText = item.editText } end
+  end
+  for i = #self.components, 1, -1 do self.components[i] = nil end
+  for i = #self.popupRects, 1, -1 do self.popupRects[i] = nil end
 end
 
-function GUI:layout(scene, width, height, primitiveNames, toolMode, displayMode, renderScale, projection)
-  local controls = self.controls
-  for i = #controls, 1, -1 do controls[i] = nil end
-  self.height = height
-  local x, y, w, gap = 8, 8, self.width - 16, 4
-  addControl(self, "panel", "panel", x, y, w, height - 16)
-  y = y + 8
-  addControl(self, "title", "text", x + 6, y, w - 12, 18, "OBJECT MODE")
-  y = y + 22
-  local primitive = primitiveNames[self.primitiveIndex]
-  addControl(self, "primitive", "button", x + 4, y, w - 60, 24, primitive)
-  addControl(self, "add", "button", x + w - 50, y, 46, 24, "+ Tambah")
-  y = y + 30
-  addControl(self, "objects_header", "text", x + 6, y, w - 12, 18, "Objects")
-  y = y + 18
-  local visibleRows = 5
-  local lastScroll = math.max(0, #scene.objects - visibleRows)
-  self.scroll = math.max(0, math.min(self.scroll, lastScroll))
-  addControl(self, "object_list", "list", x + 4, y, w - 8, visibleRows * 20)
-  for row = 1, visibleRows do
-    local object = scene.objects[row + self.scroll]
-    if object then
-      addControl(self, "object:" .. object.id, "list_item", x + 6, y + (row - 1) * 20,
-        w - 12, 19, object.name, object.id)
-    end
-  end
-  y = y + visibleRows * 20 + 4
-  addControl(self, "delete", "button", x + 4, y, (w - gap - 8) / 2, 24, "Hapus")
-  addControl(self, "duplicate", "button", x + 8 + (w - gap - 8) / 2, y, (w - gap - 8) / 2, 24, "Duplikat")
-  y = y + 30
-  addControl(self, "tool_header", "text", x + 6, y, w - 12, 18, "Tool")
-  y = y + 18
-  local modes = { "move", "rotate", "scale" }
-  local modeWidth = (w - 8) / 3
-  for i = 1, #modes do
-    addControl(self, "tool:" .. modes[i], "button", x + 4 + (i - 1) * (modeWidth + 2), y,
-      modeWidth, 23, modes[i], toolMode == modes[i])
-  end
-  y = y + 29
-  addControl(self, "display_header", "text", x + 6, y, w - 12, 17, "Display / Render")
-  y = y + 17
-  local displays = { "wireframe", "solid", "solid+wire" }
-  for i = 1, #displays do
-    addControl(self, "display:" .. displays[i], "button", x + 4 + (i - 1) * (modeWidth + 2), y,
-      modeWidth, 22, displays[i], displayMode == displays[i])
-  end
-  y = y + 26
-  addControl(self, "render_scale", "button", x + 4, y, 72, 22, "Scale " .. renderScale)
-  addControl(self, "projection", "button", x + 80, y, 102, 22, projection)
-  addControl(self, "reset_camera", "button", x + 186, y, 60, 22, "Reset")
-  y = y + 26
-
-  local selected = scene:getSelected()
-  if selected then
-    addControl(self, "transform_header", "text", x + 6, y, w - 12, 17, "Transform  X       Y       Z")
-    y = y + 17
-    local keys, labels = { "position", "rotation", "scale" }, { "Pos", "Rot", "Scale" }
-    local labelWidth, fieldGap = 44, 3
-    local fieldWidth = (w - 12 - labelWidth - fieldGap * 2) / 3
-    for group = 1, 3 do
-      addControl(self, "field_label:" .. keys[group], "text", x + 5, y, labelWidth, 23, labels[group])
-      for axis = 1, 3 do
-        local fieldX = x + 5 + labelWidth + (axis - 1) * (fieldWidth + fieldGap)
-        addControl(self, "value:" .. keys[group] .. ":" .. axis, "field", fieldX, y,
-          fieldWidth, 23, string.format("%.2f", selected[keys[group]][axis]), keys[group] .. ":" .. axis)
-      end
-      y = y + 26
-    end
-    addControl(self, "name", "button", x + 4, y, w - 8, 23, "Nama: " .. selected.name)
-    y = y + 28
-    addControl(self, "color", "button", x + 4, y, w - 8, 23,
-      "Warna objek  (klik = warna depan)", selected.color)
-  end
-  return controls
+function GUI:add(component)
+  local old = self.previous and self.previous[component.id]
+  if old then component.editing, component.editText = old.editing, old.editText end
+  self.components[#self.components + 1] = component
+  return component
 end
 
-function GUI:hitTest(x, y)
-  for i = #self.controls, 1, -1 do
-    local control = self.controls[i]
-    if control.kind ~= "text" and contains(control, x, y) then return control end
+function GUI:find(id)
+  for i = #self.components, 1, -1 do
+    if self.components[i].id == id then return self.components[i] end
   end
-  local panel = self.controls[1]
-  if panel and contains(panel, x, y) then return panel end
   return nil
 end
 
-function GUI:containsPoint(x, y)
-  local panel = self.controls[1]
-  return panel and contains(panel, x, y) or false
+function GUI:popupItems()
+  local parent = self.popupId and self:find(self.popupId)
+  if not parent or parent.kind ~= "dropdown" or type(parent.options) ~= "table" then return nil end
+  local optionHeight = parent.optionHeight or 22
+  local popupHeight = #parent.options * optionHeight
+  local py = parent.y + parent.h
+  if py + popupHeight > self.height then py = math.max(0, parent.y - popupHeight) end
+  local px = math.max(0, math.min(parent.x, self.width - parent.w))
+  for i = 1, #parent.options do
+    self.popupRects[i] = { kind = "popup_option", id = parent.id, value = parent.options[i],
+      x = px, y = py + (i - 1) * optionHeight, w = parent.w, h = optionHeight }
+  end
+  return self.popupRects
 end
 
-function GUI:scrollBy(delta, objectCount)
-  local visibleRows = 5
-  local maximum = math.max(0, objectCount - visibleRows)
-  self.scroll = math.max(0, math.min(maximum, self.scroll + (delta > 0 and -1 or 1)))
+function GUI:hitTest(x, y)
+  local popup = self:popupItems()
+  if popup then
+    for i = #popup, 1, -1 do if contains(popup[i], x, y) then return popup[i] end end
+  end
+  for i = #self.components, 1, -1 do
+    local component = self.components[i]
+    if component.visible ~= false and contains(component, x, y) then return component end
+  end
+  return nil
 end
 
-local function setColor(context, color)
-  context.color = Color{ r = color[1], g = color[2], b = color[3], a = color[4] or 255 }
+function GUI:mouseMove(x, y)
+  local component = self:hitTest(x, y)
+  self.hoverId = component and component.id or nil
+  return component
 end
 
-function GUI:draw(context, scene, theme)
+function GUI:mouseDown(x, y)
+  local component = self:hitTest(x, y)
+  if component and self.popupId and component.kind ~= "popup_option" then
+    self.popupId = nil
+  end
+  if not component and self.popupId then
+    self.popupId = nil
+    self.pressedId = nil
+    local focused = self.focusedId and self:find(self.focusedId)
+    if focused then focused.editing, focused.editText = false, nil end
+    self.focusedId = nil
+    return { consumed = false, closedPopup = true }
+  end
+  if not component then
+    self.pressedId = nil
+    local focused = self.focusedId and self:find(self.focusedId)
+    if focused then focused.editing, focused.editText = false, nil end
+    self.focusedId = nil
+    return { consumed = false }
+  end
+  self.pressedId = component.id
+  return { consumed = true, id = component.id }
+end
+
+function GUI:mouseUp(x, y)
+  local component = self:hitTest(x, y)
+  local pressedId = self.pressedId
+  self.pressedId = nil
+  if not component or not pressedId or component.id ~= pressedId or component.disabled then
+    return { consumed = component ~= nil, changed = false }
+  end
+  if component.kind == "popup_option" then
+    local dropdown = self:find(component.id)
+    if dropdown then dropdown.value = component.value end
+    self.popupId = nil
+    return { consumed = true, changed = true, id = component.id, value = component.value }
+  end
+  if component.kind == "textinput" then
+    local previous = self.focusedId and self:find(self.focusedId)
+    if previous and previous.id ~= component.id then previous.editing, previous.editText = false, nil end
+    component.editing = true
+    component.editText = component.value or ""
+    self.focusedId = component.id
+    return { consumed = true, changed = false, id = component.id }
+  end
+  local previous = self.focusedId and self:find(self.focusedId)
+  if previous then previous.editing, previous.editText = false, nil end
+  if component.kind ~= "stepper" then self.focusedId = nil end
+  if component.kind == "toggle" then
+    component.value = not component.value
+    return { consumed = true, changed = true, id = component.id, value = component.value }
+  elseif component.kind == "stepper" then
+    local direction = x < component.x + component.w * 0.34 and -1
+      or (x > component.x + component.w * 0.66 and 1 or 0)
+    if direction ~= 0 then
+      component.editing, self.focusedId = false, nil
+      component.value = math.max(component.min, math.min(component.max,
+        component.value + direction * component.step))
+      return { consumed = true, changed = true, id = component.id, value = component.value }
+    end
+    component.editing = true
+    component.editText = ""
+    self.focusedId = component.id
+    return { consumed = true, changed = false, id = component.id, value = component.value }
+  elseif component.kind == "dropdown" then
+    self.popupId = self.popupId == component.id and nil or component.id
+    return { consumed = true, changed = true, id = component.id, value = component.value, opened = self.popupId ~= nil }
+  elseif component.kind == "button" then
+    return { consumed = true, changed = true, id = component.id, value = component.value }
+  end
+  return { consumed = true, changed = false, id = component.id, value = component.value }
+end
+
+-- Inline input memakai KeyEvent dari kanvas, tanpa dialog tambahan.
+function GUI:keyDown(event)
+  local component = self.focusedId and self:find(self.focusedId)
+  if not component or not component.editing then return { consumed = false } end
+  local key = event.key or ""
+  if event.code == "Escape" then
+    component.editing, component.editText, self.focusedId = false, nil, nil
+    return { consumed = true, changed = true }
+  elseif event.code == "Enter" then
+    local value = component.kind == "stepper" and tonumber(component.editText) or component.editText
+    component.editing, component.editText, self.focusedId = false, nil, nil
+    if value ~= nil and value ~= "" then
+      if component.kind == "stepper" then
+        value = math.max(component.min, math.min(component.max, value))
+        component.value = value
+      else component.value = value end
+      return { consumed = true, changed = true, commit = true, id = component.id, value = value }
+    end
+    return { consumed = true, changed = true }
+  elseif event.code == "Backspace" then
+    component.editText = (component.editText or ""):sub(1, -2)
+  elseif #key == 1 and not event.ctrlKey and not event.metaKey and not event.altKey then
+    component.editText = (component.editText or "") .. key
+  end
+  return { consumed = true, changed = true }
+end
+
+function GUI:panelScroll(delta, amount, maximum)
+  return math.max(0, math.min(maximum, (amount or 0) + (delta > 0 and -24 or 24)))
+end
+
+local function color(context, value)
+  context.color = Color{ r = value[1], g = value[2], b = value[3], a = value[4] or 255 }
+end
+
+local function drawRect(context, value, rect, stroke)
+  local oldOpacity = context.opacity
+  context.opacity = value[4] or 255
+  context.color = Color{ r=value[1], g=value[2], b=value[3], a=255 }
+  if stroke then context:strokeRect(Rectangle(rect.x, rect.y, rect.w, rect.h))
+  else context:fillRect(Rectangle(rect.x, rect.y, rect.w, rect.h)) end
+  context.opacity = oldOpacity
+end
+
+function GUI:draw(context, theme)
   theme = theme or GUI.theme
-  local panel = self.controls[1]
-  if not panel then return end
-  setColor(context, theme.panel)
-  context:fillRect(Rectangle(panel.x, panel.y, panel.width, panel.height))
-  setColor(context, theme.border)
-  context:strokeRect(Rectangle(panel.x, panel.y, panel.width, panel.height))
-  for i = 2, #self.controls do
-    local control = self.controls[i]
-    if control.kind == "text" then
-      setColor(context, theme.text)
-      context:fillText(control.text or "", control.x, control.y + 2)
-    else
-      local color = theme.button
-      if control.id:sub(1, 7) == "object:" and control.value == scene.selectedId then color = theme.selected end
-      if control.id:sub(1, 5) == "tool:" and control.value then color = theme.active end
-      if control.id:sub(1, 7) == "display:" and control.value then color = theme.active end
-      setColor(context, color)
-      context:fillRect(Rectangle(control.x, control.y, control.width, control.height))
-      setColor(context, theme.border)
-      context:strokeRect(Rectangle(control.x, control.y, control.width, control.height))
-      setColor(context, theme.text)
-      context:fillText(control.text or "", control.x + 4, control.y + 4)
-      if control.id == "color" and control.value then
-        setColor(context, control.value)
-        context:fillRect(Rectangle(control.x + control.width - 30, control.y + 4, 22, 15))
-        setColor(context, theme.border)
-        context:strokeRect(Rectangle(control.x + control.width - 30, control.y + 4, 22, 15))
+  for i = 1, #self.components do
+    local item = self.components[i]
+    if item.visible ~= false then
+      local rect = { x = item.x, y = item.y, w = item.w, h = item.h }
+      if item.kind == "panel" or item.kind == "toolbar" or item.kind == "statusbar" then
+        local fill = item.kind == "statusbar" and theme.status or item.kind == "toolbar" and theme.toolbar or theme.panel
+        drawRect(context, fill, rect, false)
+        if item.kind ~= "statusbar" then drawRect(context, theme.border, rect, true) end
+        if item.text then color(context, theme.text); context:fillText(item.text, item.x + 7, item.y + 5) end
+      elseif item.kind == "section" then
+        color(context, theme.muted)
+        context:fillText(item.text or "", item.x, item.y+1)
+        drawRect(context, theme.border, {x=item.x,y=item.y+item.h-2,w=item.w,h=1}, false)
+      elseif item.kind == "separator" then
+        drawRect(context, theme.border, { x = item.x, y = item.y + math.floor(item.h / 2), w = item.w, h = 1 }, false)
+      elseif item.kind == "label" then
+        color(context, item.muted and theme.muted or theme.text)
+        context:fillText(item.text or "", item.x, item.y + math.floor((item.h - 10) / 2))
+      elseif item.kind == "swatch" then
+        drawRect(context, item.value or theme.button, rect, false)
+        drawRect(context, theme.border, rect, true)
+      else
+        local fill = theme.button
+        if item.disabled then fill = theme.disabled
+        elseif item.active then fill = theme.active
+        elseif self.pressedId == item.id then fill = theme.pressed
+        elseif self.hoverId == item.id then fill = theme.hover end
+        if item.kind == "dropdown" and self.popupId == item.id then fill = theme.active end
+        drawRect(context, fill, rect, false)
+        drawRect(context, theme.border, rect, true)
+        local text = item.text or ""
+        if item.kind == "toggle" then text = text .. (item.value and "  ON" or "  OFF")
+        elseif item.kind == "stepper" then
+          local value = string.format("%g", tonumber(item.value) or 0)
+          text = item.editing and (item.editText ~= "" and item.editText or "|" .. value)
+            or (self.hoverId==item.id and "<"..value..">" or value)
+        elseif item.kind == "dropdown" then
+          if item.compact then
+            local value=item.value
+            if value=="wireframe" then value="Wire" elseif value=="solid+wire" then value="Solid+Wire" elseif value=="solid" then value="Solid" end
+            text=tostring(value or item.text).." v"
+          else text = text .. ": " .. tostring(item.value) .. "  v" end
+        end
+        if item.kind == "textinput" then text = item.editing and (item.editText or "") or tostring(item.value or "") end
+        color(context, item.disabled and theme.muted or theme.text)
+        context:fillText(text, item.x + 5, item.y + math.floor((item.h - 10) / 2))
       end
     end
   end
+  local popup = self:popupItems()
+  if popup then
+    for i = 1, #popup do
+      local item = popup[i]
+      local fill = item.value == (self:find(item.id) or {}).value and theme.active or theme.popup
+      drawRect(context, fill, item, false)
+      drawRect(context, theme.border, item, true)
+      color(context, theme.text)
+      context:fillText(tostring(item.value), item.x + 6, item.y + 5)
+    end
+  end
+end
+
+function GUI.measureText(context, text)
+  return context:measureText(text)
 end
 
 function GUI.drawGizmo(context, gizmo, theme)
@@ -171,8 +331,7 @@ function GUI.drawGizmo(context, gizmo, theme)
   for i = 1, #gizmo.axes do
     local axis = gizmo.axes[i]
     if axis then
-      local color = theme[axis.color]
-      setColor(context, color)
+      color(context, theme[axis.color])
       context.strokeWidth = 2
       context:beginPath()
       if gizmo.mode == "rotate" then
@@ -182,9 +341,7 @@ function GUI.drawGizmo(context, gizmo, theme)
           if point then
             if previous then context:moveTo(previous[1], previous[2]); context:lineTo(point[1], point[2]) end
             previous = point
-          else
-            previous = nil
-          end
+          else previous = nil end
         end
       else
         context:moveTo(axis.x1, axis.y1)
@@ -199,12 +356,9 @@ function GUI.drawGizmo(context, gizmo, theme)
         if length > 1e-6 then
           local ux, uy = dx / length, dy / length
           local bx, by = axis.x2 - ux * 9, axis.y2 - uy * 9
-          context:beginPath()
-          context:moveTo(axis.x2, axis.y2)
-          context:lineTo(bx - uy * 5, by + ux * 5)
-          context:lineTo(bx + uy * 5, by - ux * 5)
-          context:closePath()
-          context:fill()
+          context:beginPath(); context:moveTo(axis.x2, axis.y2)
+          context:lineTo(bx - uy * 5, by + ux * 5); context:lineTo(bx + uy * 5, by - ux * 5)
+          context:closePath(); context:fill()
         end
       end
     end

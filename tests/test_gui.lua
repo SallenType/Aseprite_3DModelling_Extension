@@ -1,54 +1,91 @@
-local testSource = debug.getinfo(1, "S").source:sub(2)
-local projectRoot = testSource:match("^(.*)[/\\]tests[/\\][^/\\]+$") or "."
-if projectRoot == "" then projectRoot = "." end
-local math3d = dofile(projectRoot .. "/extension/src/math3d.lua")
-local Mesh = dofile(projectRoot .. "/extension/src/mesh.lua")
-local primitives = dofile(projectRoot .. "/extension/src/primitives.lua")(Mesh)
-local objects = dofile(projectRoot .. "/extension/src/objects.lua")(math3d)
-local tools = dofile(projectRoot .. "/extension/src/tools.lua")(math3d)
-local gui = dofile(projectRoot .. "/extension/src/gui.lua")
-local UI = dofile(projectRoot .. "/extension/src/ui.lua")(gui, primitives)
-local scene, camera = objects.new(gui.theme.model), dofile(projectRoot .. "/extension/src/camera.lua")(math3d).new()
-local ui = UI.new(scene, tools.new(), camera)
-local passed, failed = 0, 0
-
-local function check(name, condition, expected, actual)
-  if condition then
-    passed = passed + 1
-    print("PASS: " .. name)
-  else
-    failed = failed + 1
-    print("FAIL: " .. name .. " (diharapkan " .. tostring(expected) .. ", didapat " .. tostring(actual) .. ")")
-  end
+local source=debug.getinfo(1,"S").source:sub(2)
+local root=source:match("^(.*)[/\\]tests[/\\][^/\\]+$") or "."
+local gui=dofile(root.."/extension/src/gui.lua")
+local passed,failed=0,0
+local function check(name,ok,expected,actual)
+  if ok then passed=passed+1; print("PASS: "..name)
+  else failed=failed+1; print("FAIL: "..name.." (diharapkan "..tostring(expected)..", didapat "..tostring(actual)..")") end
 end
 
-ui:layout(1000, 650)
-local addControl = ui:hitTest(230, 40)
-check("hit-test UI menemukan tombol tambah", addControl and addControl.id == "add", "add", addControl and addControl.id)
-local emptyPanel = ui:hitTest(240, 600)
-check("klik ruang panel kosong tetap tertangkap UI", emptyPanel and emptyPanel.id == "panel", "panel", emptyPanel and emptyPanel.id)
-ui:handleClick(addControl)
-ui:layout(1000, 650)
-check("UI menambah objek melalui controller", #scene.objects == 1 and scene:getSelected() ~= nil,
-  "1 objek terseleksi", #scene.objects .. " objek")
+local state=gui.new()
+state:beginFrame(240,140)
+state:add(gui.component("button","under",{x=10,y=10,w=60,h=30}))
+state:add(gui.component("button","top",{x=30,y=20,w=60,h=30}))
+check("hit-test di dalam tombol",state:hitTest(15,15).id=="under","under",state:hitTest(15,15).id)
+check("hit-test di luar tombol",state:hitTest(100,100)==nil,nil,state:hitTest(100,100))
+check("komponen paling atas menang",state:hitTest(35,25).id=="top","top",state:hitTest(35,25).id)
+state:add({kind="button",id="rectangle",x=100,y=10,width=20,height=20})
+check("hit-test menerima ukuran width/height",state:hitTest(105,15).id=="rectangle","rectangle",state:hitTest(105,15).id)
+state:add({kind="button",id="missing-size"})
+check("hit-test mengabaikan geometri tidak lengkap",state:hitTest(200,100)==nil,nil,state:hitTest(200,100))
+local emptyRows=gui.layoutRow({},0,0,nil)
+check("layout aman saat ukuran lebar hilang",#emptyRows==0,0,#emptyRows)
 
--- Baris pertama mulai pada y=86; klik titik tengah baris, bukan ruang panel di atasnya.
-local itemControl = ui:hitTest(30, 95)
-check("hit-test menemukan baris objek", itemControl and itemControl.id == "object:1", "object:1", itemControl and itemControl.id)
-ui:handleClick(itemControl)
-check("klik baris objek memilih id itu", scene:getSelected() == scene.objects[1], 1, scene.selectedId)
-ui:layout(1000, 650)
-local fieldFound = false
-for i = 1, #ui.gui.controls do
-  if ui.gui.controls[i].id == "value:position:1" then fieldFound = true end
-end
-check("panel menyediakan input angka transform", fieldFound, true, fieldFound)
-ui:setValue("position", 1, 2.5)
-check("edit input UI memakai setter scene", scene:getSelected().position[1] == 2.5, 2.5, scene:getSelected().position[1])
+local rows=gui.layoutRow({gui.component("button","a",{w=40,h=20}),gui.component("button","b",{w=50,h=20})},5,7,120,{gap=6,wrap=true})
+check("layout urut dan jarak",rows[1][1].x==5 and rows[1][2].x==51,"5,51",rows[1][1].x..","..rows[1][2].x)
+local right=gui.layoutRow({gui.component("button","r",{w=30,h=20})},10,2,100,{align="right",gap=4})
+check("layout rata kanan",right[1][1].x==80,80,right[1][1].x)
+local wrapped=gui.layoutRow({gui.component("button","w1",{w=60,h=20}),gui.component("button","w2",{w=60,h=20})},0,0,100,{gap=4})
+check("layout membungkus baris",#wrapped==2 and wrapped[2][1].y>wrapped[1][1].y,2,#wrapped)
 
-ui.gui:scrollBy(-1, 12)
-check("daftar objek dapat digulir", ui.gui.scroll > 0, "scroll positif", ui.gui.scroll)
-check("tabel pintasan pusat tersedia", gui.keymap.Delete == "delete" and gui.keymap.KeyG == "move",
-  "Delete dan G", tostring(gui.keymap.Delete) .. "/" .. tostring(gui.keymap.KeyG))
+state=gui.new(); state:beginFrame(200,120)
+state:add(gui.component("stepper","step",{x=0,y=0,w=90,h=24,value=2,min=1,max=3,step=1}))
+state:mouseDown(85,10); local result=state:mouseUp(85,10)
+check("stepper menghormati batas atas",result.value==3,3,result.value)
+state:mouseDown(85,10); result=state:mouseUp(85,10)
+check("stepper tidak melewati batas atas",result.value==3,3,result.value)
+state:mouseDown(45,10); state:mouseUp(45,10)
+state:beginFrame(200,120)
+state:add(gui.component("stepper","step",{x=0,y=0,w=90,h=24,value=3,min=1,max=9,step=1}))
+local typed=state:keyDown({key="7",code="Digit7"})
+state:beginFrame(200,120)
+state:add(gui.component("stepper","step",{x=0,y=0,w=90,h=24,value=3,min=1,max=9,step=1}))
+result=state:keyDown({key="Enter",code="Enter"})
+check("stepper menerima angka inline",typed.consumed and result.commit and result.value==7,7,result.value)
+state:add(gui.component("toggle","toggle",{x=0,y=30,w=70,h=24,value=false}))
+state:mouseDown(10,35); result=state:mouseUp(10,35)
+check("toggle berganti state",result.value==true,true,result.value)
 
-print("Ringkasan: " .. passed .. " lulus, " .. failed .. " gagal")
+state:add(gui.component("dropdown","display",{x=100,y=0,w=90,h=24,value="solid",options={"wireframe","solid","solid+wire"},optionHeight=20}))
+state:mouseDown(110,10); state:mouseUp(110,10)
+check("dropdown membuka popup",state.popupId=="display","display",state.popupId)
+local popupHit=state:hitTest(110,24+50)
+check("area popup terdeteksi",popupHit and popupHit.kind=="popup_option","popup_option",popupHit and popupHit.kind)
+state:mouseDown(110,24+50); result=state:mouseUp(110,24+50)
+check("dropdown memilih opsi dan menutup",result.changed and result.value=="solid+wire" and state.popupId==nil,"solid+wire",result.value)
+state:mouseDown(110,10); state:mouseUp(110,10)
+local outside=state:mouseDown(195,110)
+check("klik luar menutup popup dan diteruskan",outside.closedPopup and not outside.consumed,true,outside.consumed)
+
+state=gui.new(); state:beginFrame(100,80)
+state:add(gui.component("button","owned",{x=0,y=0,w=40,h=30}))
+check("klik komponen dikonsumsi",state:mouseDown(5,5).consumed,true,state:mouseDown(5,5).consumed)
+check("klik kosong diteruskan",not state:mouseDown(70,70).consumed,false,state:mouseDown(70,70).consumed)
+check("pemetaan keyboard terpusat",gui.keymap.Home=="reset_camera" and gui.keymap.KeyR=="tool:rotate" and gui.keymap.Tab=="toggle_panel",true,gui.keymap.Home.."/"..gui.keymap.KeyR)
+
+local math3d=dofile(root.."/extension/src/math3d.lua")
+local Mesh=dofile(root.."/extension/src/mesh.lua")
+local primitives=dofile(root.."/extension/src/primitives.lua")(Mesh)
+local objects=dofile(root.."/extension/src/objects.lua")(math3d)
+local tools=dofile(root.."/extension/src/tools.lua")(math3d)
+local Camera=dofile(root.."/extension/src/camera.lua")(math3d)
+local UI=dofile(root.."/extension/src/ui.lua")(gui,primitives)
+local scene=objects.new(gui.theme.model)
+local ui=UI.new(scene,tools.new(),Camera.new())
+ui:layout(1000,650)
+ui:handleClick({id="add_primitive",value="Add"})
+check("membuka menu Add tidak langsung membuat objek",#scene.objects==0,0,#scene.objects)
+ui:handleClick({id="add_primitive",value="cube"})
+check("panel Object mode tersembunyi secara default",not ui.showPanel,true,ui.showPanel)
+ui.showPanel=true
+ui:layout(1000,650)
+local objectRow=ui:hitTest(20,ui.gui:find("object:1").y+5)
+check("UI Object mode tetap menambah dan memilih objek",#scene.objects==1 and objectRow and objectRow.id=="object:1", "object:1",objectRow and objectRow.id)
+ui:handleClick(objectRow)
+check("scale panel menampilkan nilai sumber objek",ui.gui:find("value:scale:1").value==1,1,ui.gui:find("value:scale:1").value)
+check("swatch memakai warna objek",ui.gui:find("color_swatch").value==scene:getSelected().color,true,
+  ui.gui:find("color_swatch").value==scene:getSelected().color)
+ui:setValue("position",1,2.5)
+check("input angka inline memakai setter scene",scene:getSelected().position[1]==2.5,2.5,scene:getSelected().position[1])
+
+print("Ringkasan: "..passed.." lulus, "..failed.." gagal")

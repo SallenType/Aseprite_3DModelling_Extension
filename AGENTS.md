@@ -47,6 +47,8 @@ aseprite-model3d/
 │       ├── render.lua
 │       ├── objects.lua
 │       ├── tools.lua
+│       ├── gui.lua          # komponen kanvas: layout, state, hit-test, gambar
+│       ├── ui.lua           # susunan panel/toolbar Object mode
 │       ├── editmode.lua
 │       ├── history.lua       # undo/redo milik sendiri
 │       ├── io_obj.lua
@@ -149,6 +151,18 @@ Tahap yang sedang dikerjakan akan disebut di prompt.
 - Komponen baru dibuat di `gui.lua` dengan pola yang sama: logika (layout,
   hit-test, state) terpisah dari fungsi gambar, dan logikanya dites headless.
 - Semua warna UI dan viewport diambil dari tabel tema, tidak hardcode.
-- Dialog kecil terpisah hanya untuk hal yang tidak bisa dilakukan di kanvas:
-  pemilih file dan input teks/angka. Dialog itu muncul sesaat lalu ditutup.
+- Dialog kecil terpisah hanya boleh dipakai bila suatu tahap memang meminta
+  pemilih file atau input teks/angka yang belum tersedia di kanvas. Tahap 4.5
+  memakai input inline dan tidak membuka dialog tambahan.
 - Klik pada komponen UI tidak boleh diteruskan ke kamera atau alat 3D.
+- Dialog viewer utama hanya berisi satu kanvas. Toolbar, panel Object mode,
+  popup, dan status bar digambar pada kanvas tersebut; jangan menambahkan
+  widget Dialog untuk kontrol tersebut.
+- `gui.lua` memisahkan logika komponen (layout, hit-test, hover/pressed/active,
+  popup, dan state) dari fungsi penggambaran. Uji logika itu headless di
+  `tests/test_gui.lua`.
+- Gunakan `gui.theme` sebagai satu sumber warna UI dan viewport. Susun toolbar
+  dengan helper layout yang membungkus saat lebar tidak cukup; panel Object mode
+  tetap ringkas, dapat dilipat, dan dapat digulir.
+- Semua shortcut viewer melewati tabel pemetaan pusat di `gui.lua`. Input kamera
+  dan gizmo hanya dimulai bila hit-test menyatakan klik tidak dikonsumsi UI.
